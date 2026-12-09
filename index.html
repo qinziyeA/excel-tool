@@ -5590,6 +5590,103 @@
     return digits.slice(0, 7).padStart(7, "0");
   }
 
+  function normalizeReservationAbNumber(value) {
+    let text = toHalfWidthDigits(toText(value))
+      .replace(/[\t\r\n \u00A0\u3000]+/g, "")
+      .replace(/^["']+|["']+$/g, "");
+    if (/^\d+\.0+$/.test(text)) text = text.replace(/\.0+$/, "");
+    return text;
+  }
+
+  function checkReservationAbNumber(value) {
+    const number = normalizeReservationAbNumber(value);
+    if (!/^\d{12}$/.test(number)) {
+      return {
+        valid: false,
+        number,
+        reason: number ? "不是12位数字" : "AB列为空",
+        expectedDigit: "",
+        expectedNumber: ""
+      };
+    }
+
+    const body = number.slice(0, 11);
+    const expectedDigit = String(Number(body) % 7);
+    const actualDigit = number.slice(11);
+    return {
+      valid: actualDigit === expectedDigit,
+      number,
+      reason: actualDigit === expectedDigit ? "" : `校验位应为${expectedDigit}`,
+      expectedDigit,
+      expectedNumber: body + expectedDigit
+    };
+  }
+
+  function prepareReservationRowsByAbCheck(rows, startRow) {
+    const errors = [];
+    for (let r = startRow; r < rows.length; r++) {
+      const row = rows[r] || [];
+      if (isEmptyRow(row)) continue;
+      const checked = checkReservationAbNumber(row[27]);
+      if (!checked.valid) {
+        errors.push({
+          rowIndex: r,
+          rowNo: r + 1,
+          number: checked.number,
+          reason: checked.reason,
+          expectedNumber: checked.expectedNumber
+        });
+      }
+    }
+
+    if (!errors.length) {
+      return { cancelled: false, rows, invalidIndexes: new Set(), errors };
+    }
+
+    log(`\nAB列单号校验发现${errors.length}条错误:`);
+    errors.forEach(item => {
+      const expected = item.expectedNumber ? `，正确单号应为${item.expectedNumber}` : "";
+      log(`第${item.rowNo}行：${item.number || "空"}（${item.reason}${expected}）`);
+    });
+
+    const previewLimit = 30;
+    const preview = errors.slice(0, previewLimit).map(item => {
+      const expected = item.expectedNumber ? `，应为${item.expectedNumber}` : "";
+      return `第${item.rowNo}行：${item.number || "空"}（${item.reason}${expected}）`;
+    });
+    if (errors.length > previewLimit) {
+      preview.push(`...还有${errors.length - previewLimit}条，请查看页面处理记录。`);
+    }
+
+    const message = [
+      `发现${errors.length}条AB列单号校验错误。`,
+      "最后一位应等于前11位数字除以7的余数。",
+      "",
+      ...preview,
+      "",
+      "点击“确定”：跳过错误行，生成其他正确数据。",
+      "点击“取消”：停止生成全部文件。"
+    ].join("\n");
+
+    if (!confirm(message)) {
+      log("\n用户取消生成，本次未输出文件。");
+      return { cancelled: true, rows, invalidIndexes: new Set(errors.map(item => item.rowIndex)), errors };
+    }
+
+    const invalidIndexes = new Set(errors.map(item => item.rowIndex));
+    const cleanedRows = rows.map((row, index) => invalidIndexes.has(index) ? [] : row);
+    const validCount = cleanedRows.slice(startRow).filter(row => !isEmptyRow(row)).length;
+    if (!validCount) {
+      const noValidMessage = "AB列校验后没有可生成的正确数据，本次未输出文件。";
+      log("\n" + noValidMessage);
+      alert(noValidMessage);
+      return { cancelled: true, rows: cleanedRows, invalidIndexes, errors };
+    }
+
+    log(`\n已跳过AB列校验错误的${errors.length}行，继续生成其余${validCount}行正确数据。`);
+    return { cancelled: false, rows: cleanedRows, invalidIndexes, errors };
+  }
+
   function isKyushuPostalCode(value) {
     const postal = normalizePostalNumber(value);
     return Number.isFinite(postal) && postal >= 8000000 && postal <= 8998692;
@@ -6004,12 +6101,16 @@
       }
 
       const source = await readCsvFile(file);
-      const rows = source.rows || [];
+      let rows = source.rows || [];
       if (rows.length < 2) {
         alert("CSV中没有可拆分的数据行。");
         resetLog("CSV中没有可拆分的数据行。");
         return;
       }
+
+      const abCheck = prepareReservationRowsByAbCheck(rows, 1);
+      if (abCheck.cancelled) return;
+      rows = abCheck.rows;
 
       const header = Array.isArray(rows[0]) ? rows[0].slice() : [];
       const groups = new Map();
@@ -6017,6 +6118,7 @@
 
       for (let r = 1; r < rows.length; r++) {
         const row = rows[r] || [];
+        if (abCheck.invalidIndexes.has(r)) continue;
         if (isEmptyRow(row)) {
           skipped.push({ rowNo: r + 1, master: "整行为空", code: "空" });
           continue;
@@ -6041,7 +6143,7 @@
         return;
       }
 
-      const originalDataCount = Math.max(0, rows.length - 1);
+      const originalDataCount = rows.slice(1).filter(row => !isEmptyRow(row)).length;
       const classifiedDataCount = Array.from(groups.values())
         .reduce((total, group) => total + group.rows.length, 0);
       if (classifiedDataCount !== originalDataCount) {
@@ -6540,9 +6642,14 @@
       }
 
       log("读取CSV...");
-      const { rows, detected } = await readCsvFile(file);
+      const sourceData = await readCsvFile(file);
+      let rows = sourceData.rows;
+      const detected = sourceData.detected;
       log("读取编码: " + detected);
       log("总行数: " + rows.length);
+      const abCheck = prepareReservationRowsByAbCheck(rows, startRow);
+      if (abCheck.cancelled) return;
+      rows = abCheck.rows;
       if (shipping.autoSplit) {
         log("选择类型: 大阪自动分类");
         log("分流顺序: 九州邮编 → YNE/MMA/RG/NY或S列036的菜鸟数据 → 一般数据");
@@ -6765,7 +6872,8 @@
         }
       }
 
-      const csv = rowsToCsv(rows);
+      const outputRows = rows.filter((_row, index) => !abCheck.invalidIndexes.has(index));
+      const csv = rowsToCsv(outputRows);
       const baseName = file.name.replace(/\.csv$/i, "");
       const outputName = baseName + "_length_fixed_type.csv";
       downloadSjisCsv(csv, outputName);
