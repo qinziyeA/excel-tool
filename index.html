@@ -5627,21 +5627,35 @@
     return row;
   }
 
+  function normalizeAutoOsakaTrackingNo(value) {
+    return toHalfWidthDigits(toText(value)).trim().replace(/^["']+/, "");
+  }
+
+  function shouldSkipAutoOsakaKyushuCheck(value) {
+    const trackingNo = normalizeAutoOsakaTrackingNo(value);
+    return trackingNo.startsWith("6") || trackingNo.startsWith("37");
+  }
+
   async function processAutoOsakaReservation(file, rows, detected, startRow) {
     const headerRows = rows.slice(0, startRow).map(row => Array.isArray(row) ? row.slice() : []);
     const mailboxSuspects = [];
+    const kyushuSkippedRows = [];
     for (let r = startRow; r < rows.length; r++) {
       const row = rows[r] || [];
       if (isEmptyRow(row)) continue;
-      const trackingNo = toHalfWidthDigits(toText(row[1])).trim().replace(/^["']+/, "");
-      if (/^[36]/.test(trackingNo)) {
+      const trackingNo = normalizeAutoOsakaTrackingNo(row[1]);
+      if (shouldSkipAutoOsakaKyushuCheck(trackingNo)) {
+        kyushuSkippedRows.push({ rowNo: r + 1, trackingNo });
+        continue;
+      }
+      if (/^3/.test(trackingNo)) {
         mailboxSuspects.push({ rowNo: r + 1, trackingNo });
       }
     }
 
     if (mailboxSuspects.length) {
       const lines = mailboxSuspects.map(item => `第${item.rowNo}行：${item.trackingNo}`);
-      const message = `发现${mailboxSuspects.length}条B列单号以3或6开头，本次不生成文件。\n\n${lines.join("\n")}\n\n请检查是否混入投函`;
+      const message = `发现${mailboxSuspects.length}条B列单号以3开头（37开头除外），本次不生成文件。\n\n${lines.join("\n")}\n\n请检查是否混入投函`;
       resetLog(message);
       alert(message);
       return false;
@@ -5652,15 +5666,28 @@
     const generalRows = [];
     const kyushuEmptyAddress = [];
     const cainiaoEmptyAddress = [];
-    const cainiaoReasons = CONFIRMED_OSAKA_TO_CAINIAO_AGENTS.concat("S列036");
+    const specialS045Reason = "B列6/37开头且S列045";
+    const cainiaoReasons = CONFIRMED_OSAKA_TO_CAINIAO_AGENTS.concat("S列036", specialS045Reason);
     const agentCounts = Object.fromEntries(cainiaoReasons.map(reason => [reason, 0]));
 
     for (let r = startRow; r < rows.length; r++) {
       const sourceRow = rows[r] || [];
       if (isEmptyRow(sourceRow)) continue;
       const rowNo = r + 1;
-      const trackingNo = toText(sourceRow[1]).trim();
+      const trackingNo = normalizeAutoOsakaTrackingNo(sourceRow[1]);
+      const skipKyushuCheck = shouldSkipAutoOsakaKyushuCheck(trackingNo);
       const addressEmpty = !toText(sourceRow[5]).trim();
+
+      if (skipKyushuCheck) {
+        if (requestPartMatches(sourceRow[18], "045")) {
+          agentCounts[specialS045Reason]++;
+          if (addressEmpty) cainiaoEmptyAddress.push(trackingNo);
+          cainiaoRows.push(cleanAutoSplitReservationRow(sourceRow, rowNo, SHIP_SETTINGS.cainiao_osaka));
+        } else {
+          generalRows.push(cleanAutoSplitReservationRow(sourceRow, rowNo, null));
+        }
+        continue;
+      }
 
       if (isKyushuPostalCode(sourceRow[4])) {
         if (addressEmpty) kyushuEmptyAddress.push(trackingNo);
@@ -5690,6 +5717,11 @@
     if (cainiaoEmptyAddress.length) downloadTextFile(cainiaoEmptyAddress.join("\r\n"), "菜鸟空地址.txt");
 
     log("自动分类完成。原文件编码: " + detected);
+    log("B列6开头或37开头跳过九州筛查: " + kyushuSkippedRows.length + "条（仅S列045进入菜鸟，其余进入一般）");
+    if (kyushuSkippedRows.length) {
+      kyushuSkippedRows.slice(0, 80).forEach(item => log(`  第${item.rowNo}行: ${item.trackingNo}`));
+      if (kyushuSkippedRows.length > 80) log(`  ...还有${kyushuSkippedRows.length - 80}条`);
+    }
     log("九州数据: " + kyushuRows.length + "条，R列=036825990001，S列=空");
     log("菜鸟数据: " + cainiaoRows.length + "条，四家请求码或S列036已改为菜鸟大阪请求码");
     cainiaoReasons.forEach(reason => log("  " + reason + ": " + agentCounts[reason] + "条"));
