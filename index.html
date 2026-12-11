@@ -5627,7 +5627,28 @@
     for (let r = startRow; r < rows.length; r++) {
       const row = rows[r] || [];
       if (isEmptyRow(row)) continue;
-      const checked = checkReservationAbNumber(row[27]);
+      const aNumber = normalizeReservationAbNumber(row[0]);
+      const bNumber = normalizeReservationAbNumber(row[1]);
+      let checked;
+
+      if (!aNumber || !bNumber) {
+        checked = {
+          valid: false,
+          number: `A列=${aNumber || "空"}，B列=${bNumber || "空"}`,
+          reason: !aNumber && !bNumber ? "A列和B列为空" : "A列或B列为空",
+          expectedNumber: ""
+        };
+      } else if (aNumber !== bNumber) {
+        checked = {
+          valid: false,
+          number: `A列=${aNumber}，B列=${bNumber}`,
+          reason: "A列与B列单号不一致",
+          expectedNumber: ""
+        };
+      } else {
+        checked = checkReservationAbNumber(aNumber);
+      }
+
       if (!checked.valid) {
         errors.push({
           rowIndex: r,
@@ -5643,7 +5664,7 @@
       return { cancelled: false, rows, invalidIndexes: new Set(), errors };
     }
 
-    log(`\nAB列单号校验发现${errors.length}条错误:`);
+    log(`\nA/B列单号校验发现${errors.length}条错误:`);
     errors.forEach(item => {
       const expected = item.expectedNumber ? `，正确单号应为${item.expectedNumber}` : "";
       log(`第${item.rowNo}行：${item.number || "空"}（${item.reason}${expected}）`);
@@ -5659,7 +5680,8 @@
     }
 
     const message = [
-      `发现${errors.length}条AB列单号校验错误。`,
+      `发现${errors.length}条A/B列单号校验错误。`,
+      "A列与B列应填写相同的12位单号。",
       "最后一位应等于前11位数字除以7的余数。",
       "",
       ...preview,
@@ -5677,13 +5699,13 @@
     const cleanedRows = rows.map((row, index) => invalidIndexes.has(index) ? [] : row);
     const validCount = cleanedRows.slice(startRow).filter(row => !isEmptyRow(row)).length;
     if (!validCount) {
-      const noValidMessage = "AB列校验后没有可生成的正确数据，本次未输出文件。";
+      const noValidMessage = "A/B列校验后没有可生成的正确数据，本次未输出文件。";
       log("\n" + noValidMessage);
       alert(noValidMessage);
       return { cancelled: true, rows: cleanedRows, invalidIndexes, errors };
     }
 
-    log(`\n已跳过AB列校验错误的${errors.length}行，继续生成其余${validCount}行正确数据。`);
+    log(`\n已跳过A/B列校验错误的${errors.length}行，继续生成其余${validCount}行正确数据。`);
     return { cancelled: false, rows: cleanedRows, invalidIndexes, errors };
   }
 
